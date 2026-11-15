@@ -1010,8 +1010,9 @@ class CoverageApp {
         console.log('Creating image overlay');
         
         // Add image overlay to map
-        // DEM bounds are larger than actual coverage due to terrain data padding
-        // Use DEM bounds as-is since the coverage mask already matches the DEM area
+        // demBounds must be the exact extent of the coverage grid: Leaflet
+        // stretches the canvas edge-to-edge over them, so any mismatch squashes
+        // the overlay and moves its origin off the transmitter marker.
         // demBounds format: [west, south, east, north]
         const bounds = [[demBounds[1], demBounds[0]], [demBounds[3], demBounds[2]]];
         console.log('Leaflet bounds [[S,W],[N,E]]:', bounds);

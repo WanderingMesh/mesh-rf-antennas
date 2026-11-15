@@ -139,7 +139,7 @@ class CoverageResponse(BaseModel):
 app = FastAPI(
     title="Longley-Rice RF Coverage Web Application",
     description="Production-ready RF coverage mapping using SPLAT! compatible Longley-Rice model",
-    version="0.20.0",
+    version="0.20.1",
     docs_url="/docs",
     redoc_url="/redoc"
 )
@@ -243,6 +243,11 @@ def init_db():
 # Initialize database on startup
 init_db()
 
+# Bump when the shape or meaning of cached results changes so stale rows are
+# bypassed instead of served. v2: single-site dem_bounds now match the grid
+# (v1 rows carry the ±radius request box and render misplaced).
+CACHE_VERSION = "v2"
+
 def get_site_key(lat: float, lon: float, elev_m: float, frequency_mhz: float, tx_power_dbm: float, 
                  antenna_gain_dbi: float = 0.0, antenna_type: str = "omnidirectional", antenna_azimuth: float = 0.0,
                  antenna_tilt: float = 0.0, antenna_tilt_azimuth: float = 0.0,
@@ -250,7 +255,7 @@ def get_site_key(lat: float, lon: float, elev_m: float, frequency_mhz: float, tx
                  climate_zone: str = "desert", ground_type: str = "desert",
                  fraction_of_time: float = 0.50) -> str:
     """Generate unique key for a site configuration (rounded to avoid float precision issues)."""
-    return (f"{lat:.6f}_{lon:.6f}_{elev_m:.1f}_{frequency_mhz:.1f}_{tx_power_dbm:.1f}_"
+    return (f"{CACHE_VERSION}_{lat:.6f}_{lon:.6f}_{elev_m:.1f}_{frequency_mhz:.1f}_{tx_power_dbm:.1f}_"
             f"{antenna_gain_dbi:.1f}_{antenna_type}_{antenna_azimuth:.1f}_{antenna_tilt:.1f}_"
             f"{antenna_tilt_azimuth:.1f}_{rx_sensitivity_dbm:.0f}_{analysis_radius_km:.0f}_"
             f"{climate_zone}_{ground_type}_{fraction_of_time:.2f}")

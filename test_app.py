@@ -107,6 +107,49 @@ def test_coverage_calculation():
     
     print("✓ Coverage calculation test passed\n")
 
+def test_single_site_keeps_splat_grid_bounds():
+    """Single-site results must carry the bounds of the grid SPLAT! returned.
+
+    Regression: the calculator used to overwrite them with the ±radius request
+    box, so the frontend stretched SPLAT!'s larger, tile-edge-clipped crop over
+    the wrong extent — squashing the overlay and moving its origin off the TX.
+    """
+    import numpy as np
+    from rasterio.transform import Affine
+    from src.coverage_calculator import CoverageCalculator
+
+    lat, lon, radius_km = 39.43375, -119.8575, 50.0
+    # Real crop SPLAT! produced for this site (north edge clipped at 40°N)
+    splat_bounds = [-120.4994, 38.7930, -119.2166, 39.9992]
+    grid_h, grid_w = 1448, 1540
+    assert tuple(splat_bounds) != create_dem_bounds(lat, lon, radius_km)
+
+    class StubSplat:
+        def calculate_coverage(self, **kwargs):
+            mask = np.zeros((grid_h, grid_w), dtype=bool)
+            mask[700:720, 760:780] = True
+            return {
+                'coverage_mask': mask.tolist(),
+                'signal_strength': np.where(mask, -90.0, -200.0).tolist(),
+                'tx_lat': kwargs['tx_lat'],
+                'tx_lon': kwargs['tx_lon'],
+                'dem_bounds': splat_bounds,
+            }
+
+    calc = CoverageCalculator({'dem': {'analysis_radius_km': radius_km}})
+    calc.splat_service = StubSplat()
+    # Skip the network DEM fetch; the SPLAT! path doesn't use its pixels
+    calc.dem_handler.get_dem_data = lambda bounds: (
+        np.zeros((10, 10)), Affine(0.01, 0, bounds[0], 0, -0.01, bounds[3]))
+
+    result = calc.calculate_single_site_coverage('TX', lat, lon, 3.0)
+    assert list(result['dem_bounds']) == splat_bounds
+
+    # 20x20 covered cells of 3 arc-seconds near 39.4°N ≈ 0.0925 km x 0.0715 km each
+    expected_km2 = 400 * (1.2062 / grid_h * 111.0) * (1.2828 / grid_w * 111.0 * np.cos(np.radians(39.43)))
+    assert abs(result['statistics']['coverage_area_km2'] - expected_km2) / expected_km2 < 0.01
+
+
 def test_lora_sensitivity_lookup():
     """Test the per-SF/chipset LoRa sensitivity resolver."""
     import pytest

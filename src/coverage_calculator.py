@@ -177,10 +177,16 @@ class CoverageCalculator:
         # Add metadata (don't include config - it has non-serializable objects)
         coverage_data.update({
             'site_name': site_name,
-            'dem_bounds': bounds,
             'dem_transform': list(dem_transform),  # Convert transform to list
             'calculated_at': datetime.now().isoformat()
         })
+        # dem_bounds must describe the returned grid exactly — the frontend
+        # stretches the grid over these bounds. SplatService crops SPLAT!'s
+        # image to its own (larger, tile-edge-clipped) box and returns those
+        # bounds; replacing them with the ±radius request box squashed and
+        # shifted the overlay off the transmitter. Only the Python fallback,
+        # which computes on the DEM grid itself, needs the request bounds.
+        coverage_data.setdefault('dem_bounds', bounds)
         
         # Calculate statistics
         stats = self._calculate_coverage_statistics(coverage_data)
@@ -306,6 +312,23 @@ class CoverageCalculator:
         return (min_lon - lon_buffer, min_lat - lat_buffer,
                 max_lon + lon_buffer, max_lat + lat_buffer)
     
+    @staticmethod
+    def _row_pixel_areas_km2(bounds, shape) -> np.ndarray:
+        """
+        Area of one grid cell in each row, in km².
+
+        Cells span equal degrees, so east-west width shrinks with cos(latitude);
+        evaluating it at each row's centre latitude keeps the error negligible
+        even for grids spanning more than a degree.
+        """
+        west, south, east, north = bounds
+        height, width = shape
+        km_per_deg = 111.0
+        cell_h_km = (north - south) / height * km_per_deg
+        cell_w_deg = (east - west) / width
+        row_center_lats = north - (np.arange(height) + 0.5) * (north - south) / height
+        return cell_h_km * cell_w_deg * km_per_deg * np.cos(np.radians(row_center_lats))
+
     def _calculate_coverage_statistics(self, coverage_data: Dict) -> Dict:
         """Calculate statistics for single site coverage."""
         coverage_mask = np.array(coverage_data['coverage_mask'], dtype=bool)
@@ -316,9 +339,15 @@ class CoverageCalculator:
         coverage_pixels = np.sum(coverage_mask)
         coverage_percentage = (coverage_pixels / total_pixels) * 100
         
-        # Calculate coverage area
-        pixel_area_km2 = self.pixel_size_km ** 2
-        coverage_area_km2 = coverage_pixels * pixel_area_km2
+        # Calculate coverage area. Grid cells are fixed in degrees (SPLAT!
+        # uses 3 arc-second pixels), not square kilometres, so derive each
+        # row's cell area from the grid's bounds when they're available.
+        bounds = coverage_data.get('dem_bounds')
+        if bounds is not None:
+            row_area_km2 = self._row_pixel_areas_km2(bounds, coverage_mask.shape)
+            coverage_area_km2 = float(np.sum(coverage_mask.sum(axis=1) * row_area_km2))
+        else:
+            coverage_area_km2 = coverage_pixels * self.pixel_size_km ** 2
         
         # Signal strength statistics
         valid_signals = signal_strength[coverage_mask]
