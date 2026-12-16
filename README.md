@@ -34,6 +34,7 @@ A web application for RF coverage mapping powered by [SPLAT!](https://www.qsl.ne
 - **KMZ and GeoTIFF Export** — Download any coverage layer for use in Google Earth (KMZ) or GIS software and image viewers (colorized, georeferenced GeoTIFF).
 - **Persistent Caching** — SQLite-backed cache keyed on all site and antenna parameters. Previously computed coverage loads instantly.
 - **Multi-Site Analysis** — Upload a CSV of site locations for batch coverage calculation.
+- **GPX Site Import** — Load existing or proposed repeater locations from a GPX file as map markers, to help plan where new transmitters should go.
 - **Real-Time Progress** — Background calculation with progress polling so the UI never freezes.
 
 ---
@@ -155,6 +156,25 @@ Carson_City,39.1638,-119.7674,15
 Virginia_City,39.3096,-119.6496,10
 ```
 
+### Transmitter Sites (GPX)
+
+Import a GPX file of existing or proposed repeater locations to see them on the map while planning new sites.
+
+1. Choose a `.gpx` file in the **Transmitter Sites (GPX)** panel and click **Import Sites**.
+2. Each site appears as a purple tower marker. The map zooms to fit them all.
+3. Click a marker to see its name, coordinates, ground elevation, and description.
+4. To model coverage for that site, click **Use as Single Site** in the popup. This fills in the Single Site name and coordinates. Set the antenna height and click **Calculate Single Site**.
+
+Importing never runs a calculation; coverage is always a manual step per site.
+
+Notes:
+- Waypoints (`<wpt>`) and route points (`<rtept>`) are imported. Tracks (`<trkpt>`) are ignored because they are recorded trails, not site locations.
+- GPX 1.0 and 1.1 are both supported, including files from Garmin, CalTopo, and Gaia GPS.
+- GPX `<ele>` is **ground elevation above sea level**, not antenna height, so it is shown for reference only and never copied into the antenna height field.
+- Points with missing or invalid coordinates, or exactly (0, 0) (how MeshCore exports a repeater with no location set), are skipped. The status bar reports them as "N points skipped due to no coordinates." Unnamed points are labelled "Site N"; duplicate names get a " (2)" suffix.
+- Limits: 5 MB file size, 500 sites per file. Files with `DOCTYPE`/`ENTITY` declarations are rejected.
+- Sites live in the browser only. **Clear All Coverage** leaves them in place; use **Clear Sites** to remove them, or toggle **Transmitter sites (GPX)** in the map's layer control.
+
 ### Coverage Layers
 
 Each calculation creates a named layer in the **Coverage Layers** panel. Layers can be:
@@ -272,6 +292,7 @@ mesh_mapper3_directional/
 │   ├── antenna_patterns.py     # .az/.el pattern file generation
 │   ├── coverage_calculator.py  # Coverage orchestration
 │   ├── export_service.py       # KMZ and GeoTIFF export
+│   ├── gpx_import.py           # GPX waypoint/route-point site parsing
 │   ├── dem_handler.py          # SRTM DEM download and processing
 │   ├── splat_longley_rice.py   # Python fallback (when SPLAT! binary unavailable)
 │   └── viewshed_lookup.py      # Pre-computed viewshed DB lookup
@@ -333,6 +354,7 @@ User clicks "Calculate"
 | `POST` | `/api/coverage/single` | Start single-site calculation |
 | `POST` | `/api/coverage/multi` | Start multi-site calculation |
 | `POST` | `/api/coverage/upload` | Upload CSV of sites |
+| `POST` | `/api/sites/import` | Parse a GPX file into site locations (markers only; nothing is calculated or stored) |
 | `GET` | `/api/coverage/{id}/status` | Poll calculation progress |
 | `GET` | `/api/coverage/{id}` | Retrieve coverage data |
 | `GET` | `/api/coverage/{id}/export/kmz` | Download KMZ file |

@@ -56,6 +56,7 @@ import matplotlib.colors as mcolors
 
 from src.coverage_calculator import CoverageCalculator
 from src.export_service import export_kmz, export_geotiff, import_kmz, import_geotiff
+from src.gpx_import import parse_gpx
 from src.lora_link_budget import resolve_sensitivity, describe_radio_options
 from config import get_config, validate_config
 
@@ -139,7 +140,7 @@ class CoverageResponse(BaseModel):
 app = FastAPI(
     title="Longley-Rice RF Coverage Web Application",
     description="Production-ready RF coverage mapping using SPLAT! compatible Longley-Rice model",
-    version="0.20.0",
+    version="0.20.1",
     docs_url="/docs",
     redoc_url="/redoc"
 )
@@ -243,6 +244,11 @@ def init_db():
 # Initialize database on startup
 init_db()
 
+# Bump when the shape or meaning of cached results changes so stale rows are
+# bypassed instead of served. v2: single-site dem_bounds now match the grid
+# (v1 rows carry the ±radius request box and render misplaced).
+CACHE_VERSION = "v2"
+
 def get_site_key(lat: float, lon: float, elev_m: float, frequency_mhz: float, tx_power_dbm: float, 
                  antenna_gain_dbi: float = 0.0, antenna_type: str = "omnidirectional", antenna_azimuth: float = 0.0,
                  antenna_tilt: float = 0.0, antenna_tilt_azimuth: float = 0.0,
@@ -250,7 +256,7 @@ def get_site_key(lat: float, lon: float, elev_m: float, frequency_mhz: float, tx
                  climate_zone: str = "desert", ground_type: str = "desert",
                  fraction_of_time: float = 0.50) -> str:
     """Generate unique key for a site configuration (rounded to avoid float precision issues)."""
-    return (f"{lat:.6f}_{lon:.6f}_{elev_m:.1f}_{frequency_mhz:.1f}_{tx_power_dbm:.1f}_"
+    return (f"{CACHE_VERSION}_{lat:.6f}_{lon:.6f}_{elev_m:.1f}_{frequency_mhz:.1f}_{tx_power_dbm:.1f}_"
             f"{antenna_gain_dbi:.1f}_{antenna_type}_{antenna_azimuth:.1f}_{antenna_tilt:.1f}_"
             f"{antenna_tilt_azimuth:.1f}_{rx_sensitivity_dbm:.0f}_{analysis_radius_km:.0f}_"
             f"{climate_zone}_{ground_type}_{fraction_of_time:.2f}")
@@ -320,10 +326,29 @@ if not validate_config(config):
 # API ENDPOINTS
 # ============================================================================
 
+def _asset_version() -> str:
+    """Cache-busting token for the frontend's JS/CSS URLs.
+
+    StaticFiles sends no Cache-Control, so browsers heuristically reuse a
+    cached app.js for days without revalidating — the always-fresh page
+    then runs against stale JS and new UI controls silently do nothing.
+    Keying the URL on the files' mtimes forces a refetch whenever either
+    file changes, while still letting browsers cache between changes.
+    """
+    mtimes = []
+    for rel in ("js/app.js", "css/style.css"):
+        try:
+            mtimes.append(int(os.path.getmtime(os.path.join("static", rel))))
+        except OSError:
+            pass  # a missing file shouldn't break the page; StaticFiles will 404 it
+    return str(max(mtimes, default=0))
+
 @app.get("/", response_class=HTMLResponse)
 async def root(request: Request):
     """Serve the main web interface."""
-    return templates.TemplateResponse(request, "index.html")
+    return templates.TemplateResponse(
+        request, "index.html", {"asset_version": _asset_version()}
+    )
 
 def _apply_lora_link_budget(request) -> None:
     """
@@ -1053,6 +1078,44 @@ async def import_coverage_layer(file: UploadFile = File(...)):
         'antenna_tilt_azimuth': coverage_data.get('antenna_tilt_azimuth'),
         'site_name': coverage_data.get('site_name'),
         'dem_bounds': coverage_data.get('dem_bounds'),
+    }
+
+
+@app.post("/api/sites/import")
+async def import_sites_gpx(file: UploadFile = File(...)):
+    """
+    Import transmitter site locations (existing or proposed) from a GPX file.
+
+    Returns the parsed sites without storing them server-side: a site list
+    is small reference data the frontend holds, and keeping it in
+    coverage_storage would let its eviction cap push out real results.
+
+    Each site's ground_elev_m comes from GPX <ele> (metres above sea level)
+    and is for display only — calculations need antenna height AGL, which
+    the frontend supplies separately.
+    """
+    if not (file.filename or '').lower().endswith('.gpx'):
+        raise HTTPException(status_code=400, detail="Unsupported file type. Upload a .gpx file.")
+
+    raw = await file.read()
+    try:
+        # Threaded for consistency with the other importers: a large GPX
+        # is a few MB of XML, enough to stall /status polling if parsed inline.
+        result = await asyncio.to_thread(parse_gpx, raw)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=f"GPX import failed: {e}")
+
+    count = len(result['sites'])
+    message = f"Imported {count} site{'s' if count != 1 else ''}."
+    if result['skipped']:
+        skipped = result['skipped']
+        message += f" {skipped} point{'s' if skipped != 1 else ''} skipped due to no coordinates."
+
+    return {
+        'status': 'success',
+        'message': message,
+        'sites': result['sites'],
+        'skipped': result['skipped'],
     }
 
 

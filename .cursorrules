@@ -11,6 +11,10 @@
 - Synchronous work in async handlers (SPLAT! subprocess, pickle/SQLite blobs)
   goes through asyncio.to_thread or the /status polling endpoint freezes.
 - rasterio rowcol() returns (row, col) — a swap bug existed here; test_app.py asserts order.
+- GPX <ele> is ground elevation MSL, NOT antenna height AGL. src/gpx_import.py returns it
+  as ground_elev_m for display only; never feed it into a calculation's elev/elev_m.
+- GPX import is markers only (user requirement): no coverage runs on import or in bulk;
+  per-site coverage is manual via the popup's "Use as Single Site".
 
 ## Workflow
 - Dev environment: conda env `mesh_map3` (/opt/homebrew/anaconda3/envs/mesh_map3).
