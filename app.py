@@ -56,6 +56,7 @@ import matplotlib.colors as mcolors
 
 from src.coverage_calculator import CoverageCalculator
 from src.export_service import export_kmz, export_geotiff, import_kmz, import_geotiff
+from src.gpx_import import parse_gpx
 from src.lora_link_budget import resolve_sensitivity, describe_radio_options
 from config import get_config, validate_config
 
@@ -325,10 +326,29 @@ if not validate_config(config):
 # API ENDPOINTS
 # ============================================================================
 
+def _asset_version() -> str:
+    """Cache-busting token for the frontend's JS/CSS URLs.
+
+    StaticFiles sends no Cache-Control, so browsers heuristically reuse a
+    cached app.js for days without revalidating — the always-fresh page
+    then runs against stale JS and new UI controls silently do nothing.
+    Keying the URL on the files' mtimes forces a refetch whenever either
+    file changes, while still letting browsers cache between changes.
+    """
+    mtimes = []
+    for rel in ("js/app.js", "css/style.css"):
+        try:
+            mtimes.append(int(os.path.getmtime(os.path.join("static", rel))))
+        except OSError:
+            pass  # a missing file shouldn't break the page; StaticFiles will 404 it
+    return str(max(mtimes, default=0))
+
 @app.get("/", response_class=HTMLResponse)
 async def root(request: Request):
     """Serve the main web interface."""
-    return templates.TemplateResponse(request, "index.html")
+    return templates.TemplateResponse(
+        request, "index.html", {"asset_version": _asset_version()}
+    )
 
 def _apply_lora_link_budget(request) -> None:
     """
@@ -1058,6 +1078,44 @@ async def import_coverage_layer(file: UploadFile = File(...)):
         'antenna_tilt_azimuth': coverage_data.get('antenna_tilt_azimuth'),
         'site_name': coverage_data.get('site_name'),
         'dem_bounds': coverage_data.get('dem_bounds'),
+    }
+
+
+@app.post("/api/sites/import")
+async def import_sites_gpx(file: UploadFile = File(...)):
+    """
+    Import transmitter site locations (existing or proposed) from a GPX file.
+
+    Returns the parsed sites without storing them server-side: a site list
+    is small reference data the frontend holds, and keeping it in
+    coverage_storage would let its eviction cap push out real results.
+
+    Each site's ground_elev_m comes from GPX <ele> (metres above sea level)
+    and is for display only — calculations need antenna height AGL, which
+    the frontend supplies separately.
+    """
+    if not (file.filename or '').lower().endswith('.gpx'):
+        raise HTTPException(status_code=400, detail="Unsupported file type. Upload a .gpx file.")
+
+    raw = await file.read()
+    try:
+        # Threaded for consistency with the other importers: a large GPX
+        # is a few MB of XML, enough to stall /status polling if parsed inline.
+        result = await asyncio.to_thread(parse_gpx, raw)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=f"GPX import failed: {e}")
+
+    count = len(result['sites'])
+    message = f"Imported {count} site{'s' if count != 1 else ''}."
+    if result['skipped']:
+        skipped = result['skipped']
+        message += f" {skipped} point{'s' if skipped != 1 else ''} skipped due to no coordinates."
+
+    return {
+        'status': 'success',
+        'message': message,
+        'sites': result['sites'],
+        'skipped': result['skipped'],
     }
 
 

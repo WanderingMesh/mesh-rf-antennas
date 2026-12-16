@@ -9,7 +9,8 @@
     <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
     
     <!-- Custom CSS -->
-    <link rel="stylesheet" href="/static/css/style.css">
+    <!-- ?v= changes whenever the file does, so browsers never run stale assets -->
+    <link rel="stylesheet" href="/static/css/style.css?v={{ asset_version }}">
     
     <!-- Font Awesome for icons -->
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0/css/all.min.css">
@@ -220,6 +221,24 @@
                     </button>
                 </div>
 
+                <!-- GPX transmitter sites: reference markers only. Coverage for
+                     a site is a manual step via its popup's "Use as Single Site". -->
+                <div class="panel-section">
+                    <h3><i class="fas fa-tower-broadcast"></i> Transmitter Sites (GPX)</h3>
+                    <div class="form-group">
+                        <label for="gpxFile">Import Sites:</label>
+                        <input type="file" id="gpxFile" accept=".gpx">
+                        <small>Waypoints and route points are imported; tracks are ignored</small>
+                    </div>
+                    <button id="importSites" class="btn btn-primary" style="margin-bottom: 0.75rem;">
+                        <i class="fas fa-file-import"></i> Import Sites
+                    </button>
+                    <button id="clearSites" class="btn btn-warning" disabled>
+                        <i class="fas fa-eraser"></i> Clear Sites
+                    </button>
+                    <small id="gpxSummary" class="gpx-summary">No sites imported</small>
+                </div>
+
                 <div class="panel-section">
                     <h3><i class="fas fa-map"></i> Map Controls</h3>
                     <div class="form-group">
@@ -271,6 +290,6 @@
     <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
     
     <!-- Custom JavaScript -->
-    <script src="/static/js/app.js"></script>
+    <script src="/static/js/app.js?v={{ asset_version }}"></script>
 </body>
 </html>

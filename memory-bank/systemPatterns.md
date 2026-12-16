@@ -55,6 +55,11 @@ Browser (Leaflet + vanilla JS, static/js/app.js)
   `coverage_calculator.py` converts them back to NumPy on receipt.
 - rasterio's `rowcol()` returns `(row, col)` — keep the unpack order
   straight (there was a swap bug here once; test_app.py now asserts it).
+- GPX site import (`POST /api/sites/import` → `src/gpx_import.py`) is
+  stateless and markers-only: sites live in the browser (`importedSites`,
+  `sitesGroup` overlay), are never stored in `coverage_storage`, and never
+  trigger a calculation. GPX `<ele>` is ground elevation MSL and is display
+  only — it must never be used as antenna height AGL.
 - Frontend heat map: percentile (2–98%) auto-scaled continuous gradient
   (`GRADIENT_STOPS` / `lerpGradient` in app.js), NOT the fixed SPLAT!
   color table (that one is only used for KMZ export consistency).

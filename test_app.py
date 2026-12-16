@@ -182,6 +182,53 @@ def test_lora_sensitivity_lookup():
 
     print("✓ LoRa sensitivity lookup test passed\n")
 
+def test_gpx_import():
+    """Test GPX site parsing: namespaces, point types, validation, safety."""
+    import pytest
+    from src.gpx_import import parse_gpx
+
+    # GPX 1.1 (namespaced): waypoints and route points are sites; the track
+    # point must be ignored; the bad-coordinate and (0, 0) placeholder
+    # waypoints are skipped and counted; the duplicate name gets a suffix;
+    # the unnamed point gets a
+    # fallback name; <cmt> stands in for a missing <desc>.
+    gpx11 = b"""<?xml version="1.0" encoding="UTF-8"?>
+<gpx version="1.1" creator="test" xmlns="http://www.topografix.com/GPX/1/1">
+  <wpt lat="39.5296" lon="-119.8138"><ele>1373.5</ele><name>Peavine</name><desc>Existing repeater</desc></wpt>
+  <wpt lat="39.60" lon="-119.90"><name>Peavine</name><cmt>Proposed</cmt></wpt>
+  <wpt lat="95.0" lon="-119.0"><name>Bad latitude</name></wpt>
+  <wpt lat="0.0" lon="0.0"><name>No location set</name></wpt>
+  <wpt lat="39.70" lon="-119.95"><ele>not-a-number</ele></wpt>
+  <rte><rtept lat="39.40" lon="-119.70"><name>Route site</name></rtept></rte>
+  <trk><trkseg><trkpt lat="39.0" lon="-119.0"/></trkseg></trk>
+</gpx>"""
+    result = parse_gpx(gpx11)
+    names = [s['name'] for s in result['sites']]
+    assert names == ['Peavine', 'Peavine (2)', 'Site 3', 'Route site']
+    assert result['skipped'] == 2
+    assert result['sites'][0]['ground_elev_m'] == 1373.5
+    assert result['sites'][0]['desc'] == 'Existing repeater'
+    assert result['sites'][1]['desc'] == 'Proposed'
+    assert result['sites'][2]['ground_elev_m'] is None   # malformed <ele>
+
+    # GPX 1.0 uses a different namespace; must parse identically
+    gpx10 = b"""<gpx version="1.0" xmlns="http://www.topografix.com/GPX/1/0">
+  <wpt lat="40.0" lon="-118.0"><name>Old format</name></wpt></gpx>"""
+    assert parse_gpx(gpx10)['sites'][0]['name'] == 'Old format'
+
+    # Rejections: entity declarations (expansion attacks), non-GPX XML,
+    # invalid XML, and files containing no usable points
+    with pytest.raises(ValueError, match="DOCTYPE"):
+        parse_gpx(b'<!DOCTYPE gpx [<!ENTITY a "aaaa">]><gpx><wpt lat="1" lon="1"/></gpx>')
+    with pytest.raises(ValueError, match="not a GPX"):
+        parse_gpx(b'<kml><Placemark/></kml>')
+    with pytest.raises(ValueError, match="not valid XML"):
+        parse_gpx(b'<gpx><wpt')
+    with pytest.raises(ValueError, match="no waypoints"):
+        parse_gpx(b'<gpx><trk><trkseg><trkpt lat="1" lon="1"/></trkseg></trk></gpx>')
+
+    print("✓ GPX import test passed\n")
+
 def test_configuration():
     """Test configuration loading."""
     print("Testing configuration...")

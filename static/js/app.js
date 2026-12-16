@@ -7,6 +7,9 @@ class CoverageApp {
         this.map = null;
         this.coverageLayers = [];
         this.nodeMarkers = [];
+        // Sites imported from GPX. Kept separate from coverage state so
+        // "Clear All Coverage" leaves this reference data in place.
+        this.importedSites = [];
         this.currentCoverageId = null;
         this.isCalculating = false;
         this.siteColors = ['#0033cc', '#ff0000', '#00ff00', '#ff8800', '#ff00ff', '#00ffff', '#ffff00', '#8800ff'];
@@ -98,12 +101,16 @@ class CoverageApp {
         // one familiar on/off switch for each.
         this.hillshadeGroup = L.layerGroup();
         this.peaksGroup = L.layerGroup();
+        // GPX transmitter sites: populated on import, toggled here like
+        // the other overlays so the user can declutter without losing them
+        this.sitesGroup = L.layerGroup();
         
         const overlays = {
             "Terrain (model DEM)": this.hillshadeGroup,
             "Roads": roadsLayer,
             "Place labels": labelsLayer,
-            "Peaks": this.peaksGroup
+            "Peaks": this.peaksGroup,
+            "Transmitter sites (GPX)": this.sitesGroup
         };
         
         L.control.layers(baseLayers, overlays).addTo(this.map);
@@ -157,6 +164,14 @@ class CoverageApp {
         // Import layer button
         document.getElementById('importLayer').addEventListener('click', () => {
             this.importLayer();
+        });
+        
+        // GPX transmitter sites
+        document.getElementById('importSites').addEventListener('click', () => {
+            this.importSites();
+        });
+        document.getElementById('clearSites').addEventListener('click', () => {
+            this.clearImportedSites();
         });
         
         // LoRa radio settings: preset fills SF/BW/frequency; chipset/SF/BW
@@ -502,19 +517,7 @@ class CoverageApp {
                 lat: lat,
                 lon: lon,
                 elev_m: elev,
-                frequency_mhz: parseFloat(document.getElementById('frequency').value),
-                tx_power_dbm: parseFloat(document.getElementById('txPower').value),
-                antenna_gain_dbi: parseFloat(document.getElementById('antennaGain').value),
-                antenna_type: document.getElementById('antennaType').value,
-                antenna_azimuth: parseFloat(document.getElementById('antennaAzimuthValue').value),
-                antenna_tilt: parseFloat(document.getElementById('antennaTiltValue').value),
-                antenna_tilt_azimuth: parseFloat(document.getElementById('tiltAzimuthValue').value),
-                rx_sensitivity_dbm: parseFloat(document.getElementById('rxSensitivity').value),
-                analysis_radius_km: parseFloat(document.getElementById('analysisRadius').value),
-                climate_zone: document.getElementById('climateZone').value,
-                ground_type: document.getElementById('groundType').value,
-                fraction_of_time: parseFloat(document.getElementById('fractionOfTime').value),
-                ...this.getRadioPayload()
+                ...this.getRfPayload()
             };
             
             const response = await fetch('/api/coverage/single', {
@@ -578,19 +581,7 @@ class CoverageApp {
             const request = {
                 sites: uploadResult.sites,
                 show_nodes: document.getElementById('showNodes').checked,
-                frequency_mhz: parseFloat(document.getElementById('frequency').value),
-                tx_power_dbm: parseFloat(document.getElementById('txPower').value),
-                antenna_gain_dbi: parseFloat(document.getElementById('antennaGain').value),
-                antenna_type: document.getElementById('antennaType').value,
-                antenna_azimuth: parseFloat(document.getElementById('antennaAzimuthValue').value),
-                antenna_tilt: parseFloat(document.getElementById('antennaTiltValue').value),
-                antenna_tilt_azimuth: parseFloat(document.getElementById('tiltAzimuthValue').value),
-                rx_sensitivity_dbm: parseFloat(document.getElementById('rxSensitivity').value),
-                analysis_radius_km: parseFloat(document.getElementById('analysisRadius').value),
-                climate_zone: document.getElementById('climateZone').value,
-                ground_type: document.getElementById('groundType').value,
-                fraction_of_time: parseFloat(document.getElementById('fractionOfTime').value),
-                ...this.getRadioPayload()
+                ...this.getRfPayload()
             };
             
             const response = await fetch('/api/coverage/multi', {
@@ -630,6 +621,166 @@ class CoverageApp {
             this.isCalculating = false;
             this.showLoading(false);
         }
+    }
+    
+    getRfPayload() {
+        /**
+         * RF and propagation settings from the form, common to every
+         * calculation request. Single source so the single-site and
+         * multi-site paths can't drift apart when a parameter is added.
+         */
+        return {
+            frequency_mhz: parseFloat(document.getElementById('frequency').value),
+            tx_power_dbm: parseFloat(document.getElementById('txPower').value),
+            antenna_gain_dbi: parseFloat(document.getElementById('antennaGain').value),
+            antenna_type: document.getElementById('antennaType').value,
+            antenna_azimuth: parseFloat(document.getElementById('antennaAzimuthValue').value),
+            antenna_tilt: parseFloat(document.getElementById('antennaTiltValue').value),
+            antenna_tilt_azimuth: parseFloat(document.getElementById('tiltAzimuthValue').value),
+            rx_sensitivity_dbm: parseFloat(document.getElementById('rxSensitivity').value),
+            analysis_radius_km: parseFloat(document.getElementById('analysisRadius').value),
+            climate_zone: document.getElementById('climateZone').value,
+            ground_type: document.getElementById('groundType').value,
+            fraction_of_time: parseFloat(document.getElementById('fractionOfTime').value),
+            ...this.getRadioPayload()
+        };
+    }
+    
+    // ------------------------------------------------------------------
+    // GPX transmitter sites
+    // ------------------------------------------------------------------
+    
+    static escapeHtml(text) {
+        // GPX names/descriptions are untrusted file content, and Leaflet
+        // popups render HTML — escape before interpolating into markup.
+        return String(text ?? '').replace(/[&<>"']/g, ch => ({
+            '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+        })[ch]);
+    }
+    
+    async importSites() {
+        const fileInput = document.getElementById('gpxFile');
+        if (!fileInput.files[0]) {
+            this.showError('Please select a GPX file to import');
+            return;
+        }
+        
+        this.updateStatus('Importing GPX sites...');
+        
+        try {
+            const formData = new FormData();
+            formData.append('file', fileInput.files[0]);
+            
+            const response = await fetch('/api/sites/import', {
+                method: 'POST',
+                body: formData
+            });
+            
+            if (!response.ok) {
+                const error = await response.json();
+                throw new Error(error.detail || 'GPX import failed');
+            }
+            
+            const result = await response.json();
+            
+            // Replace rather than append: re-importing an edited GPX should
+            // show that file's sites, not a mix of old and new versions.
+            this.importedSites = result.sites;
+            this.renderImportedSites();
+            
+            // Frame all sites so the user sees the whole network at once
+            const bounds = L.latLngBounds(this.importedSites.map(s => [s.lat, s.lon]));
+            this.map.fitBounds(bounds, { padding: [40, 40], maxZoom: 13 });
+            
+            this.showSuccess(result.message);
+            
+            // Reset the file input so the same file can be re-imported
+            fileInput.value = '';
+            
+        } catch (error) {
+            this.showError(`GPX import error: ${error.message}`);
+        }
+    }
+    
+    renderImportedSites() {
+        this.sitesGroup.clearLayers();
+        
+        this.importedSites.forEach(site => {
+            const marker = L.marker([site.lat, site.lon], {
+                icon: L.divIcon({
+                    className: 'gpx-site-marker',
+                    html: '<i class="fas fa-tower-broadcast"></i>',
+                    iconSize: [24, 24],
+                    iconAnchor: [12, 12]
+                }),
+                title: site.name
+            });
+            marker.bindPopup(() => this.buildSitePopup(site));
+            this.sitesGroup.addLayer(marker);
+        });
+        
+        // Ensure the group is visible after an import, even if the user had
+        // toggled it off earlier — otherwise the import looks like it failed.
+        if (!this.map.hasLayer(this.sitesGroup)) {
+            this.sitesGroup.addTo(this.map);
+        }
+        
+        this.updateSitesSummary();
+    }
+    
+    buildSitePopup(site) {
+        // Built as a DOM node (not an HTML string) so the button can get a
+        // real listener — inline onclick would need a global app reference.
+        const esc = CoverageApp.escapeHtml;
+        const container = document.createElement('div');
+        const ele = site.ground_elev_m != null
+            ? `${Math.round(site.ground_elev_m).toLocaleString()} m MSL` : 'not in file';
+        container.innerHTML = `
+            <h3>${esc(site.name)}</h3>
+            <p><strong>Latitude:</strong> ${site.lat.toFixed(6)}</p>
+            <p><strong>Longitude:</strong> ${site.lon.toFixed(6)}</p>
+            <p><strong>Ground elevation:</strong> ${ele}</p>
+            ${site.desc ? `<p>${esc(site.desc)}</p>` : ''}
+        `;
+        
+        const button = document.createElement('button');
+        button.className = 'btn btn-primary gpx-popup-btn';
+        button.textContent = 'Use as Single Site';
+        button.addEventListener('click', () => this.useImportedSite(site));
+        container.appendChild(button);
+        
+        return container;
+    }
+    
+    useImportedSite(site) {
+        // Fill the Single Site form so the user can model this location
+        // manually. Antenna height is left as the user set it: GPX <ele> is
+        // ground elevation MSL, not antenna height AGL, so it must not be
+        // copied into the AGL field.
+        document.getElementById('siteName').value = site.name;
+        document.getElementById('siteLat').value = site.lat.toFixed(6);
+        document.getElementById('siteLon').value = site.lon.toFixed(6);
+        // A leftover click-placed marker would now point somewhere other
+        // than the coordinates in the form
+        this.clearTemporaryMarkers();
+        this.map.closePopup();
+        this.updateStatus(`Loaded "${site.name}" into Single Site — click Calculate Single Site`);
+    }
+    
+    clearImportedSites() {
+        this.importedSites = [];
+        this.sitesGroup.clearLayers();
+        this.updateSitesSummary();
+        this.updateStatus('GPX sites cleared');
+    }
+    
+    updateSitesSummary() {
+        const count = this.importedSites.length;
+        document.getElementById('gpxSummary').textContent = count
+            ? `${count} site${count !== 1 ? 's' : ''} loaded`
+            : 'No sites imported';
+        // Nothing to clear when nothing is loaded
+        document.getElementById('clearSites').disabled = count === 0;
     }
     
     async loadRadioOptions() {
@@ -1046,6 +1197,10 @@ class CoverageApp {
         
         // Fit map to coverage bounds
         this.map.fitBounds(bounds, { padding: [50, 50] });
+        
+        // A combined multi-site layer has no single transmitter (tx_lat/lon
+        // are null); its site positions are shown by node or GPX markers.
+        if (txLat == null || txLon == null) return;
         
         // Add transmitter marker
         console.log('Creating marker at:', [txLat, txLon]);
